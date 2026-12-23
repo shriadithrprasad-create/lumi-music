@@ -5,7 +5,7 @@ import { useApp, type ConnectionInfo } from '../lib/store';
 import { LogoMark, SourceIcon } from './Brand';
 import type { Source } from '../lib/types';
 
-const spring = { type: 'spring' as const, stiffness: 380, damping: 32 };
+const spring = { type: 'spring' as const, stiffness: 280, damping: 32, mass: 0.9 };
 
 function pillText(info: ConnectionInfo): string {
   switch (info.state) {
@@ -55,7 +55,7 @@ export function Onboarding() {
           Sign out
         </button>
       ) : (
-        <button className="pill-btn" onClick={app.signInGoogle} disabled={app.connections.google.state === 'unavailable' || app.connections.google.state === 'error'}>
+        <button className="pill-btn" onClick={app.signInGoogle}>
           <LogIn size={15} /> Sign in with Google
         </button>
       ),
@@ -65,14 +65,10 @@ export function Onboarding() {
       name: 'YouTube Music',
       icon: <SourceIcon source={'ytmusic' as Source} size={20} />,
       info: app.connections.ytmusic,
-      body: 'Search, the home feed and public playlists work through the Lumi backend. Your private library needs YT_MUSIC_COOKIE set on the backend.',
+      body: 'Search, the home feed and public playlists work through the Lumi backend without Google login. Sync library refreshes the playlists saved in your library. Your private account library needs YT_MUSIC_COOKIE set on the backend.',
       action: (
         <div className="ob-actions">
-          <button
-            className="pill-btn"
-            onClick={() => void app.syncYoutubeLibrary()}
-            disabled={!app.health?.youtubeMusic.libraryAccount || app.syncing}
-          >
+          <button className="pill-btn" onClick={() => void app.syncYoutubeLibrary()} disabled={app.syncing}>
             <RefreshCw size={15} /> Sync my library
           </button>
         </div>
@@ -83,7 +79,7 @@ export function Onboarding() {
       name: 'Spotify',
       icon: <SourceIcon source={'spotify' as Source} size={20} />,
       info: app.connections.spotify,
-      body: 'OAuth PKCE sign-in imports your playlists and saved songs. In-app Spotify playback uses the Web Playback SDK and needs Premium.',
+      body: 'OAuth PKCE sign-in imports your playlists and saved songs, and adds a playback fallback when YouTube Music blocks a stream. In-app Spotify playback uses the Web Playback SDK and needs Premium.',
       action: app.spotifyProfile ? (
         <div className="ob-actions">
           <button className="pill-btn" onClick={() => void app.syncSpotify()} disabled={app.syncing}>
@@ -151,7 +147,7 @@ export function Onboarding() {
                 <input
                   id="ob-playlist"
                   className="text-input"
-                  placeholder="https://music.youtube.com/playlist?list=…"
+                  placeholder="Playlist link, ID or name (e.g. Viva La Vida)"
                   value={playlistDraft}
                   onChange={(event) => setPlaylistDraft(event.target.value)}
                   onKeyDown={(event) => {

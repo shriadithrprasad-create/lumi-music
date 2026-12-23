@@ -1,7 +1,7 @@
 // Spotify integration: OAuth 2.0 PKCE (public client, no secret), Web API library
 // import and the Web Playback SDK for in-app playback (requires Spotify Premium).
 import { ApiError } from './backend';
-import { trackKey, type Playlist, type RawTrack, type Track } from './types';
+import { cleanTitle, trackKey, type Playlist, type RawTrack, type Track } from './types';
 
 const TOKEN_KEY = 'lumi.spotify.v1';
 const PKCE_KEY = 'lumi.spotify.pkce';
@@ -325,6 +325,89 @@ export async function spotifySetSaved(trackId: string, saved: boolean): Promise<
   } catch {
     /* best effort: liking stays local when the token lacks scope or the network is down */
   }
+}
+
+// ---------- Playback fallback matching (used when YouTube Music blocks a stream) ----------
+
+export interface SpotifyMatch {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  art: string;
+  duration: number;
+  previewUrl: string;
+  externalUrl: string;
+}
+
+/** True when a Spotify token is stored (a connected Spotify account is needed for fallback playback). */
+export function hasSpotifySession(): boolean {
+  return Boolean(getSpotifyToken());
+}
+
+interface SpotifySearchTrack {
+  id?: string | null;
+  name?: string;
+  duration_ms?: number;
+  preview_url?: string | null;
+  external_urls?: { spotify?: string };
+  artists?: { name: string }[];
+  album?: { name?: string; images?: { url: string }[] };
+}
+
+function matchTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((token) => token.length > 1);
+}
+
+function spotifyMatchScore(title: string, artist: string, raw: SpotifySearchTrack): number {
+  const wantTitle = matchTokens(cleanTitle(title, artist));
+  const wantArtist = matchTokens(artist);
+  const gotTitle = matchTokens(raw.name || '');
+  const gotArtist = matchTokens((raw.artists || []).map((a) => a.name).join(' '));
+  const overlap = (want: string[], got: string[]) =>
+    want.length ? want.filter((token) => got.includes(token)).length / want.length : 0;
+  const titleScore = overlap(wantTitle, gotTitle);
+  const artistScore = wantArtist.length ? overlap(wantArtist, gotArtist) : 0.5;
+  return titleScore * 0.72 + artistScore * 0.28;
+}
+
+/** Searches Spotify for the closest track match. Returns null when no confident match is found. */
+export async function searchSpotifyTrack(title: string, artist: string): Promise<SpotifyMatch | null> {
+  if (!getSpotifyToken()) return null;
+  const core = cleanTitle(title, artist);
+  const attempts = [`track:${core}${artist ? ` artist:${artist}` : ''}`, `${core} ${artist}`.trim()];
+  for (const q of attempts) {
+    try {
+      const res = await spotifyFetch<{ tracks?: { items?: (SpotifySearchTrack | null)[] } }>(
+        `/search?q=${encodeURIComponent(q)}&type=track&limit=8`,
+      );
+      const items = (res.tracks?.items || []).filter((item): item is SpotifySearchTrack => Boolean(item && item.id));
+      if (!items.length) continue;
+      const ranked = items
+        .map((item) => ({ item, score: spotifyMatchScore(title, artist, item) }))
+        .sort((a, b) => b.score - a.score);
+      const best = ranked[0];
+      if (!best || best.score < 0.45) continue;
+      const raw = best.item;
+      return {
+        id: raw.id as string,
+        title: raw.name || core,
+        artist: (raw.artists || []).map((a) => a.name).join(', ') || artist,
+        album: raw.album?.name || '',
+        art: raw.album?.images?.[0]?.url || '',
+        duration: Math.round((raw.duration_ms || 0) / 1000),
+        previewUrl: raw.preview_url || '',
+        externalUrl: raw.external_urls?.spotify || `https://open.spotify.com/track/${raw.id}`,
+      };
+    } catch {
+      /* try the next query form; auth or network errors end with null */
+    }
+  }
+  return null;
 }
 
 // ---------- Web Playback SDK (in-app Spotify playback, Premium only) ----------

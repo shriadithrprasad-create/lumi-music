@@ -1,8 +1,8 @@
 # Lumi Music
 
-A real, cross-platform music player for **YouTube Music** and **Spotify**, with a dark-first liquid-glass interface, a warm ember accent (`#FF5A1F` / `#FF4500`, no pink), a One UI 9-style wave progress bar, Windows 11 OOBE-style ambient lighting, and installers for Windows, Android and iOS.
+A real, cross-platform music player for **YouTube Music** and **Spotify**, with a dark-first liquid-glass interface, a monochrome ambient base, a subtle tint from the active artwork on player surfaces, a wave progress bar, and installers for **Windows (.exe)**, **macOS (.dmg / .app)** and **Android (.apk)** (plus an iOS project for TestFlight).
 
-> **No demo songs.** The app ships with no hardcoded tracks, no fake libraries and no simulated sync. Every screen shows real data from real sources. When a source is not configured or YouTube/Spotify refuses a request, the app shows the exact error and a setup hint.
+> **No demo songs.** The app ships with no hardcoded tracks, no fake libraries and no simulated sync. Every screen shows real data from real sources. When a source is not configured or YouTube/Spotify refuses a request, the app shows a compact message and a setup hint. Playback, search and the queue work as a guest; sign-in is never required to listen.
 
 ---
 
@@ -10,18 +10,18 @@ A real, cross-platform music player for **YouTube Music** and **Spotify**, with 
 
 | Area | Status |
 | --- | --- |
-| YouTube Music search, home feed, public playlist import | **Real** — `server/` uses `youtubei.js` (InnerTube), no API key needed. |
-| YouTube Music stream playback | **Real pipeline** — backend resolves audio formats per quality and proxies the stream with range support; the web app plays it through a Web Audio graph. YouTube may answer `LOGIN_REQUIRED` ("confirm you're not a bot") for datacenter IPs; the app shows that error with a hint to set `YT_MUSIC_COOKIE` or run the backend from a home network. |
-| YouTube Music private library sync | **Needs `YT_MUSIC_COOKIE`** on the backend (there is no official YT Music library API). Without it the app shows "YouTube Music public access" and imports playlists by URL. |
+| YouTube Music search, home feed, public playlist import | **Real** — `server/` uses `youtubei.js` (InnerTube), no API key needed. Works without sign-in. `/api/yt/playlist` accepts a playlist link, ID or **playlist name** (e.g. "Viva La Vida"). |
+| YouTube Music stream playback | **Real pipeline** — backend resolves audio formats per quality and proxies the stream with range support; the web app plays it through a Web Audio graph. YouTube may answer `LOGIN_REQUIRED` ("confirm you're not a bot") for datacenter IPs. If a connected Spotify account is available and **Spotify playback fallback** is on, Lumi searches Spotify for the song and plays it through the Web Playback SDK (Premium) or a 30-second preview, with a clear status pill and an "Open in Spotify" link. Without Spotify it shows a compact, dismissible message with a hint to set `YT_MUSIC_COOKIE` or connect Spotify. |
+| YouTube Music library sync | **Guest path needs no login** — imported playlists and tracks stay in the browser library and queue; "Sync library" refreshes those saved playlists as a guest. Private account playlists still need `YT_MUSIC_COOKIE` on the backend. |
 | Spotify OAuth (PKCE) import of playlists + saved songs | **Real** — `src/lib/spotify.ts` uses the Spotify Web API with PKCE; no client secret is stored. Needs a Spotify client ID. |
-| Spotify in-app playback | **Real when available** — Spotify Web Playback SDK; Spotify requires **Premium** and the redirect URI registered in your Spotify app. Free accounts get a clear message; import still works. |
-| Google sign-in | **Real OAuth** via the backend (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`). Used for the Lumi profile and cross-device settings sync. |
+| Spotify in-app playback | **Real when available** — Spotify Web Playback SDK; Spotify requires **Premium** and the redirect URI registered in your Spotify app. Free accounts get a clear message; import still works. When YouTube Music blocks a stream, a connected Spotify account also acts as the playback fallback (SDK, preview or external link). |
+| Google sign-in | **Real OAuth** via the backend (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`). Used for the Lumi profile and cross-device settings sync. The button always stays visible; when the backend has no Google keys, a short notice explains the setup instead of disabling sign-in. |
 | Settings across devices | **Real** when signed in with Google and "Live sync" is on: push on change, pull every 15 s. Otherwise local only. |
 | Offline cache / downloads | **Real** — full audio blobs in IndexedDB, cache cap with oldest-first eviction, Wi-Fi auto-cache, offline-only mode, clear cache. YouTube Music tracks only (Spotify does not allow downloads). |
 | Gapless, crossfade, loudness leveling, speed, pitch preservation | **Real** for YouTube Music streams (two audio decks + Web Audio compressor + `playbackRate` / `preservesPitch`). Spotify handles these in its own app. |
 | OS media controls | **Media Session API** (Android, iOS, Chromium/WebView2 → SMTC on Windows). |
 | Explicit filter / restricted mode | Explicit filter hides explicit-marked search titles. **Restricted mode is saved, but YouTube Music's InnerTube API has no official safe-search flag**, so the app does not pretend to enforce it (the setting says so). |
-| Windows / Android / iOS installers | **Configured and built by GitHub Actions** (Tauri v2, Capacitor 9, Xcode). See [Builds](#builds). This repo's Linux dev sandbox could not compile native binaries — see [Verification](#verification). |
+| Windows / macOS / Android / iOS installers | **Configured and built by GitHub Actions** (Tauri v2, Capacitor 9, Xcode). See [Builds](#builds). This repo's Linux dev sandbox could not compile native binaries — see [Verification](#verification). |
 
 ---
 
@@ -36,15 +36,15 @@ src/                     React 19 + TypeScript web app (shared by web, Tauri, Ca
     backend.ts           Typed client for the Lumi backend + stream probe
     cache.ts             IndexedDB offline cache with LRU-ish cap eviction
     settings.ts          Persisted settings store (one source of truth)
-    ambient.ts           Album-art colour extraction, clamped to warm ember hues
+    ambient.ts           Artwork tint extraction (neutral fallback, capped saturation)
     mediaSession.ts      OS media controls
   components/            Ambient, WaveProgress, PlayerDock, NowPlaying, SettingsSheet, Onboarding, Brand
-  styles.css             Ember glass design system
+  styles.css             Liquid-glass design system
 server/                  Node/Express backend: YouTube Music layer, Google OAuth, settings sync
   src/index.js           /api/health, /api/yt/*, /api/auth/google/*, /api/settings
-src-tauri/               Tauri v2 desktop shell (Windows .msi + .exe, Linux/macOS also possible)
+src-tauri/               Tauri v2 desktop shell (Windows .exe/.msi, macOS .dmg/.app)
 capacitor.config.ts      Capacitor 9 config for Android and iOS
-.github/workflows/release.yml   CI: builds Windows, Android and iOS artifacts, attaches them to Releases
+.github/workflows/release.yml   CI: builds Windows, macOS, Android and iOS artifacts, attaches them to Releases
 .env.example             All environment variables
 ```
 
@@ -68,8 +68,10 @@ npm run dev
 Open http://localhost:3000. On first launch you get the welcome dialog:
 
 - **Google**: sign in (needs `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` on the backend).
-- **YouTube Music**: works at once for search, home feed and public playlists. "Sync my library" needs `YT_MUSIC_COOKIE`.
-- **Spotify**: connect with a client ID (see below).
+- **YouTube Music**: works at once for search, home feed and public playlists (link, ID or playlist name). "Sync my library" refreshes saved playlists as a guest; private account playlists need `YT_MUSIC_COOKIE`.
+- **Spotify**: connect with a client ID (see below). Also used as the playback fallback when YouTube Music blocks a stream.
+
+You can close the dialog and use search, the queue and playback as a guest.
 
 Production single-origin mode: `npm run build && npm run server` serves `dist/` and the API from port 8787.
 
@@ -99,9 +101,9 @@ Copy `.env.example` to `server/.env` for backend values and `.env` (project root
 
 ### YouTube Music notes
 
-- Without `YT_MUSIC_COOKIE`: search, home feed and public playlist import work. Private playlists can only be imported when the backend has the cookie.
+- Without `YT_MUSIC_COOKIE`: search, home feed, public playlist import by link/ID/name and guest library refresh work. Private playlists can only be imported when the backend has the cookie.
 - Playback resolves the real audio stream per quality (`low` ≈ 48–64 kbps, `normal` ≤ 150 kbps, `high` = best, `lossless` = best available because YouTube Music has no lossless tier — the UI says "Best*").
-- Datacenter IPs often get `YT_BOT_CHECK` from YouTube. The app shows that message and suggests `YT_MUSIC_COOKIE` or a home network. This was observed in the dev sandbox used to build the project.
+- Datacenter IPs often get `YT_BOT_CHECK` from YouTube. With a connected Spotify account, the matched track plays as a Spotify fallback with a status pill; otherwise the dock shows a compact, dismissible message. This was observed in the dev sandbox used to build the project.
 
 ---
 
@@ -116,21 +118,29 @@ Copy `.env.example` to `server/.env` for backend values and `.env` (project root
 - Live quality switching: changing Wi-Fi / mobile quality reloads the current track with the new rule.
 - Offline: download button on every YouTube Music track, "Smart downloads on Wi-Fi", cache cap with oldest-first eviction, offline-only mode, clear cache, storage usage.
 - Mini player → full-screen Now Playing shared-element (`layoutId`) transition.
-- Now Playing tabs: Queue and Info (source, stream path, quality rule, processing state, cache).
+- Now Playing tabs: Queue and Info (full title, source, stream path, quality rule, processing state, cache).
+- Spotify fallback: when YouTube Music blocks a stream and Spotify is connected, Lumi matches the song on Spotify and plays the Web Playback SDK track (Premium), a 30-second preview, or shows an "Open in Spotify" status pill. No dead-end error. Turn it off in Settings → Playback.
+
+**Search**
+- The search bar is pinned in the top header on every page, with a translucent liquid-glass search icon.
+- Results load automatically when the Search view opens (a default discovery feed) and refresh as you type (420 ms debounce). Enter searches at once.
+- Results are real YouTube Music tracks; play or "Play all" without signing in.
 
 **Settings (instant apply, persisted, synced)**
 - Connections & live sync (Google, YouTube Music, Spotify, backend URL, reconnect status, live sync toggle).
 - Audio quality per connection type (Wi-Fi / mobile: Low / Normal / High / Best*), data saver.
-- Playback: normalization, gapless, crossfade, speed, preserve pitch.
+- Playback: Spotify playback fallback, normalization, gapless, crossfade, speed, preserve pitch.
 - Downloads & cache: auto-cache, cap, offline-only, clear cache, per-track remove.
 - Content & account: explicit filter, restricted mode (honest note), watch history, search history, data saver.
 - Ambient lighting & UI: ambient glow toggle, intensity, reduce motion, wave progress bar toggle.
 
 **Motion & visuals**
-- Dark-first glass surfaces (`backdrop-filter`, specular border, inner highlight), circular liquid-glass buttons, pills and sheets.
-- Accent `#FF5A1F` / `#FF4500`, ember highlights `#FFB067` / `#FF8A4C`. No pink, magenta or purple anywhere in CSS or derived palettes.
-- Ambient layer: four drifting blurred blobs tinted from active album art. The palette is computed in HSL and the hue is forced into 15°–41° (red-orange → amber), saturation 55–90%, so even a blue or pink cover yields warm ember light. Falls back to a warm default when art is missing or CORS blocks sampling.
-- Wave progress bar: rounded rail, orange gradient fill, two drifting SVG wave lines clipped inside the fill, haloed squircle thumb, spring drag scale, time bubble. Stops animating when paused or when Reduce motion is on.
+- Dark-first shiny liquid glass: cards, dock, pills, modals, sheets and the top search bar use layered gradients (radial + diagonal sheen), a strong specular top-edge highlight, inner rim highlights and layered backdrop blur with clean refraction. No pink or magenta hues. When no song is playing, surfaces switch to clear idle glass; when a track plays, the dock and Now Playing take a subtle tint from the artwork.
+- Accent `#FF5A1F` / `#FF4500` for primary controls; no fixed orange backdrop behind the app.
+- Ambient layer: four slowly drifting blurred blobs in a clean grayscale palette. The artwork tint is sampled from the active cover, with saturation capped at 58% and the pink/magenta hue band shifted to a cool blue, and applied only to the dock, Now Playing surface and glow. Missing art or CORS-blocked art falls back to neutral.
+- Wave progress bar: rounded rail, ember fill, two drifting SVG wave lines clipped inside the fill, haloed thumb, time bubble. Position updates each animation frame without CSS width/left transitions; stops animating when paused or when Reduce motion is on.
+- Motion is compositor-only: `transform` and `opacity`, short damped springs, no filter/blur morphs, no height/width animations, and `will-change` only while dragging the wave thumb.
+- Player headers show the core song title. Video/credit clutter (`| feat. …`, `(Lyric Video)`, `(Official Music Video)`, cover tags, a repeated artist after ` - `) is removed from the dock and Now Playing heading only; the full title stays in the tooltip and the Info tab. Now Playing puts Settings on the left and the close/minimize control on the right; the bottom shortcut hint was removed.
 
 **Keyboard:** `Space` play/pause · `←` `→` seek 5 s · `/` search · `Esc` close overlay.
 
@@ -138,15 +148,19 @@ Copy `.env.example` to `server/.env` for backend values and `.env` (project root
 
 ## Builds
 
-All three installers are produced by **GitHub Actions** (`.github/workflows/release.yml`). A local Linux machine can build the web app and the backend but not the Windows `.msi`, Android `.apk`, or iOS `.ipa`.
+All installers are produced by **GitHub Actions** (`.github/workflows/release.yml`). A local Linux machine can build the web app and the backend but not the Windows, macOS, Android or iOS binaries.
+
+| Target | Files | Toolchain | Notes |
+| --- | --- | --- | --- |
+| Windows | `Lumi Music_1.0.0_x64-setup.exe` (installer), `LumiMusic-portable.exe`, `Lumi Music_1.0.0_x64_en-US.msi` | Tauri v2 (Windows runner) | `.exe` is a Windows format only. |
+| macOS | `Lumi Music_1.0.0_x64.dmg`, `LumiMusic-macos-app.zip` (contains `Lumi Music.app`) | Tauri v2 (macOS runner) | **macOS does not use `.exe`.** macOS uses `.dmg` disk images and `.app` bundles. |
+| Android | `app-debug.apk` (installable), `lumi-release-signed.apk` (with signing secrets), `app-release.aab` (Play Store) | Capacitor 9 + Gradle | Install the `.apk` directly. |
+| iOS | `LumiMusic-unsigned.ipa` | Capacitor 9 + Xcode | For Sideloadly / AltStore; TestFlight needs Apple signing. |
 
 ### Download from Releases
 
 1. Push a tag: `git tag v1.0.0 && git push origin v1.0.0` (or run **Actions → Build installers → Run workflow**).
-2. The workflow builds and attaches:
-   - `Lumi Music_1.0.0_x64_en-US.msi` and `Lumi Music_1.0.0_x64-setup.exe` (Windows)
-   - `app-debug.apk` (installable), `lumi-release-signed.apk` when signing secrets are set, `app-release.aab` (Google Play bundle)
-   - `LumiMusic-unsigned.ipa` (iOS, for Sideloadly / AltStore; TestFlight needs Apple signing)
+2. The workflow builds and attaches all files from the table above to the GitHub Release.
 3. Without a tag, the same files are downloadable as workflow artifacts from the run page.
 
 Optional repository settings for CI:
@@ -164,12 +178,23 @@ Requirements: Windows 10/11, Rust (stable MSVC toolchain), Visual Studio Build T
 
 ```powershell
 npm install
-npm run tauri:icon        # generates src-tauri/icons from public/icon.png
-npm run tauri:build       # or: npx tauri build --bundles msi,nsis
+npm run tauri:icon               # generates src-tauri/icons from public/icon.png
+npm run tauri:build:windows      # NSIS .exe installer + .msi installer
 ```
 
-Outputs: `src-tauri/target/release/bundle/msi/*.msi` and `src-tauri/target/release/bundle/nsis/*-setup.exe`. The installer is 64-bit, per-user NSIS or WiX MSI.
-The desktop shell defaults its backend to `http://localhost:8787`; run the backend (`npm run server`) on the same PC, or set a remote backend URL in Settings or `VITE_API_URL` at build time.
+If you only need the `.exe` files: `tauri build --bundles nsis` builds the installer, and the compiled `src-tauri/target/release/lumi-music.exe` runs as a portable app. The desktop shell defaults its backend to `http://localhost:8787`; run the backend (`npm run server`) on the same PC, or set a remote backend URL in Settings or `VITE_API_URL` at build time.
+
+### macOS (Tauri v2) — local
+
+Requirements: macOS with Xcode Command Line Tools, Rust (stable), Node 22. **macOS does not use `.exe`:** Mac apps ship as `.app` bundles inside a `.dmg` disk image.
+
+```bash
+npm install
+npm run tauri:icon
+npm run tauri:build:mac          # builds the .app bundle and a .dmg disk image
+```
+
+Outputs: `src-tauri/target/release/bundle/macos/Lumi Music.app` and `src-tauri/target/release/bundle/dmg/*.dmg`. The build targets the Mac you build on (Apple silicon or Intel); CI runs on an Apple silicon runner. The app is unsigned unless you add your Apple Developer signing and notarisation.
 
 ### Android (Capacitor 9) — local
 
@@ -210,12 +235,12 @@ CI produces an unsigned IPA (archive with code signing disabled, packaged as `Pa
 | Method | Path | Description |
 | --- | --- | --- |
 | GET | `/api/health` | Backend status: YouTube Music client state, library account flag, Google OAuth configured. |
-| GET | `/api/yt/search?q=` | Real YouTube Music search (`song` filter). |
+| GET | `/api/yt/search?q=` | Real YouTube Music search (`song` filter). Works without sign-in. |
 | GET | `/api/yt/home` | Real YouTube Music anonymous home feed shelves. |
 | GET | `/api/yt/playlist?url=` or `?id=` | Playlist import (URL or ID), up to first 100 tracks. |
 | GET | `/api/yt/library` | Library playlists from the linked account (`YT_MUSIC_COOKIE`), otherwise HTTP 503 `YT_LIBRARY_NOT_CONFIGURED`. |
 | GET | `/api/yt/audio/:id?quality=low\|normal\|high\|lossless` | Resolves the audio stream and proxies it with `Range` support. Errors: `YT_BOT_CHECK`, `YT_UNPLAYABLE`, `YT_NO_AUDIO`, `YT_AUDIO_FETCH_FAILED`. |
-| GET | `/api/auth/google/start?redirect=` | Starts Google OAuth (redirects to Google). |
+| GET | `/api/auth/google/start?redirect=` | Starts Google OAuth (redirects to Google). Returns 503 `GOOGLE_NOT_CONFIGURED` without keys. |
 | GET | `/api/auth/google/callback` | OAuth callback; redirects back with `?session=<token>`. |
 | GET | `/api/auth/me` | Current Google profile (Bearer token). |
 | POST | `/api/auth/logout` | Ends the session. |
@@ -229,19 +254,17 @@ Errors use `{ "error": { "code": "...", "message": "..." } }`. The UI shows the 
 
 Checked in this Linux build sandbox:
 
-- `npm run build` (TypeScript + Vite) passes; the workflow YAML parses.
-- Backend on port 8787: `/api/health` OK; `/api/yt/search?q=midnight%20city` returned 17 real YouTube Music results; `/api/yt/home` returned real home shelves with artwork; `/api/yt/playlist?id=…` returned real tracks; `/api/yt/audio/:id` returned the honest `YT_BOT_CHECK` error from this datacenter IP; Google sign-in returns the `GOOGLE_NOT_CONFIGURED` setup state.
-- Browser (Chromium, 1440×900 and 390×844): onboarding dialog and its real setup states; home feed; search; clicking a home card imported a real YouTube Music playlist (1 playlist, 50 tracks) into the library; playing a track showed the dock, Now Playing, queue (18 rows) and the explicit YouTube error with "Try again" / "Open settings"; settings sheet (6 sections, 14 switches, 2 quality pickers, 4 sliders); toggling the wave progress bar updated the wave live and persisted to localStorage; no pink/magenta values in any CSS or TS source colour (all 100 coloured values fall in the warm band).
-- Not exercised in a browser: live playback to the end of a track (streams are bot-blocked here), downloads/offline cache, gapless/crossfade, Google sign-in, Spotify sign-in and SDK playback, settings sync between two devices.
+- `npm run build` (TypeScript + Vite) passes; the workflow YAML parses; `package.json` and `src-tauri/tauri.conf.json` are valid JSON.
+- Backend on port 8787: `/api/health` OK; `/api/yt/search` returns real YouTube Music results; `/api/yt/home` returns real home shelves with artwork; `/api/yt/playlist` returns real tracks and resolves a playlist name ("Viva La Vida" → Coldplay album playlist, 10 tracks); `/api/yt/audio/:id` returns the honest `YT_BOT_CHECK` error from this datacenter IP; Google sign-in returns the `GOOGLE_NOT_CONFIGURED` setup state.
+- Browser (Chromium, 1280×800 and 390×844, signed out): the top search bar is pinned in the header on every page and searches as you type; importing "Viva La Vida" by name adds the real playlist to the library and plays it as a guest; selecting a track shows the dock with a compact, dismissible bot-check message whose text and controls stay inside the rounded dock on desktop and mobile; Now Playing has Settings left and close right, and the bottom shortcut hint is gone; glass surfaces show layered gradients and the stronger specular top edge; the settings sheet has no "Windows 11" or "One UI" labels and the Google sign-in button stays enabled when OAuth is not configured.
+- Spotify fallback was checked in the browser with a **mocked** Spotify session, search response and preview audio (free account): the dock and Now Playing showed the "Spotify preview" status pill, playing state, "Open in Spotify" link and Info stream row, and the track advanced when the preview ended. It was also seen with no match: the "Spotify fallback: no match" pill replaced the dead-end error.
+- Not verified here (no toolchains or accounts in this sandbox):
+  - Windows `.exe` / `.msi`, macOS `.dmg` / `.app`, Android `.apk`, iOS `.ipa` builds.
+  - The GitHub Actions workflow has not run yet.
+  - Live playback to the end of a track (streams are bot-blocked here), downloads/offline cache, gapless/crossfade, Google sign-in, real Spotify sign-in, the real Spotify Web Playback SDK and real preview URLs, settings sync between two devices.
+  - 240 Hz display motion (the smoothness changes were checked in CSS/code and in a headless browser only).
 
-Not verified here (no toolchains or accounts in this sandbox):
-
-- Windows `.msi` / `.exe` build (no Rust or Windows host).
-- Android `.apk` / `.aab` build (no JDK or Android SDK).
-- iOS `.ipa` / TestFlight (no macOS or Xcode).
-- The GitHub Actions workflow has not run yet.
-
-Screenshots of the verified browser states are in [`screenshots/`](screenshots).
+Screenshots from the first build are in [`screenshots/`](screenshots).
 
 ## License
 

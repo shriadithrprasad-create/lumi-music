@@ -13,6 +13,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "tauri:build:windows": "tauri build --bundles msi,nsis",
+    "tauri:build:mac": "tauri build --bundles dmg,app",
     "tauri:icon": "tauri icon public/icon.png",
     "cap:add:android": "cap add android",
     "cap:add:ios": "cap add ios",
@@ -39,5 +41,5 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
   },
-  "description": "Lumi Music \u2014 a liquid-glass, ember-themed music player for YouTube Music and Spotify (web, Windows via Tauri, Android and iOS via Capacitor)."
+  "description": "Lumi Music \u2014 a liquid-glass music player for YouTube Music and Spotify (web; Windows and macOS via Tauri; Android and iOS via Capacitor)."
 }

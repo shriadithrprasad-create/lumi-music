@@ -252,12 +252,37 @@ app.get('/api/yt/home', async (_req, reply) => {
 });
 
 app.get('/api/yt/playlist', async (req, reply) => {
-  const raw = String(req.query.url || req.query.id || '');
-  const match = raw.match(/[?&]list=([\w-]+)/) || raw.match(/([\w-]{10,})/);
-  const listId = match?.[1];
-  if (!listId) return sendError(reply, apiError(400, 'BAD_PLAYLIST', 'Give a YouTube Music playlist URL or ID.'));
+  const raw = String(req.query.url || req.query.id || req.query.q || '').trim();
+  let listId = '';
+  const match = raw.match(/[?&]list=([\w-]+)/);
+  if (match) listId = match[1];
+  else if (/^[\w-]{10,}$/.test(raw)) listId = raw;
   try {
     const yt = await getClient();
+    if (!listId && raw) {
+      // Playlist name search: guests can import a public playlist by name without Google login.
+      const result = await yt.search(raw, { type: 'playlist' });
+      const items = result.results || [];
+      for (const item of items) {
+        const isPlaylistLockup = item.type === 'LockupView' && (!item.content_type || /PLAYLIST/i.test(String(item.content_type)));
+        const id =
+          (isPlaylistLockup && item.content_id) ||
+          (item.type === 'MusicTwoRowItem' && item.item_type === 'playlist' && item.id) ||
+          (item.type === 'Playlist' && (item.id || item.playlist_id)) ||
+          '';
+        if (id && /^[\w-]{10,}$/.test(String(id))) {
+          listId = String(id);
+          break;
+        }
+      }
+      if (!listId) {
+        const candidate = items
+          .map((item) => item.content_id || item.id || item.playlist_id || '')
+          .find((id) => /^(PL|VL|RD|OLAK|LL)/.test(String(id)));
+        if (candidate) listId = String(candidate);
+      }
+    }
+    if (!listId) return sendError(reply, apiError(400, 'BAD_PLAYLIST', 'Give a YouTube Music playlist URL, ID or name.'));
     const playlist = await yt.getPlaylist(listId);
     const info = playlist.info || {};
     // First page holds up to 100 tracks, which covers most playlists.

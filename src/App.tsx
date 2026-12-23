@@ -26,14 +26,14 @@ import { api, backendLabel } from './lib/backend';
 import { useSettings } from './lib/settings';
 import { AppProvider, useApp } from './lib/store';
 import { formatBytes, formatTime, ytTrack, type Page, type RawBrowse, type Track } from './lib/types';
-import AmbientLayer from './components/Ambient';
+import AmbientLayer, { useTrackTint } from './components/Ambient';
 import { LogoMark, SourceBadge, SourceIcon } from './components/Brand';
 import { NowPlaying } from './components/NowPlaying';
 import { Onboarding } from './components/Onboarding';
 import { MobileNav, PlayerDock } from './components/PlayerDock';
 import { SettingsSheet } from './components/SettingsSheet';
 
-const spring = { type: 'spring' as const, stiffness: 420, damping: 32 };
+const spring = { type: 'spring' as const, stiffness: 300, damping: 32, mass: 0.9 };
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -265,10 +265,16 @@ function Sidebar({
 
 function TopBar({
   title,
+  searchQuery,
+  onSearchChange,
+  onSearchSubmit,
   onOpenSettings,
   onOpenOnboarding,
 }: {
   title: string;
+  searchQuery: string;
+  onSearchChange: (value: string) => void;
+  onSearchSubmit: () => void;
   onOpenSettings: () => void;
   onOpenOnboarding: () => void;
 }) {
@@ -281,6 +287,32 @@ function TopBar({
         <span>Lumi</span>
       </div>
       <h1 className="topbar-title">{title}</h1>
+      <form
+        className="search-bar top-search glass"
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSearchSubmit();
+        }}
+      >
+        <button type="submit" className="search-icon-glass" aria-label="Search YouTube Music">
+          <Search size={18} />
+        </button>
+        <input
+          id="search-input"
+          value={searchQuery}
+          onChange={(event) => onSearchChange(event.target.value)}
+          placeholder="Search songs, artists or albums"
+          aria-label="Search YouTube Music"
+          autoComplete="off"
+          enterKeyHint="search"
+        />
+        {searchQuery && (
+          <button type="button" className="lg-icon-btn search-clear" onClick={() => onSearchChange('')} aria-label="Clear search">
+            <X size={16} />
+          </button>
+        )}
+      </form>
       <div className="topbar-actions">
         <button className={`connect-pill glass ${connected > 0 ? 'is-on' : ''}`} onClick={onOpenOnboarding}>
           <span className={`conn-dot dot-${app.health ? 'on' : 'error'}`} />
@@ -535,15 +567,15 @@ function HomePage({ onNavigate, onOpenOnboarding }: { onNavigate: (page: Page) =
           <div>
             <span className="eyebrow">Start your library</span>
             <h2>Import a YouTube Music playlist</h2>
-            <p>Paste any public playlist link. Lumi reads its real tracks through the backend and adds them to your library.</p>
+            <p>Paste any public playlist link or ID, or type a playlist name. Lumi reads its real tracks through the backend and adds them to your library. No Google login needed.</p>
           </div>
           <form className="start-form" onSubmit={submitImport}>
             <input
               className="text-input"
-              placeholder="https://music.youtube.com/playlist?list=…"
+              placeholder="Playlist link, ID or name (e.g. Viva La Vida)"
               value={importDraft}
               onChange={(event) => setImportDraft(event.target.value)}
-              aria-label="YouTube Music playlist URL"
+              aria-label="YouTube Music playlist link, ID or name"
             />
             <button className="pill-btn pill-btn--primary" type="submit" disabled={!importDraft.trim() || app.syncing}>
               {app.syncing ? <span className="spinner spinner--sm" /> : <CloudDownload size={15} />} Import & play
@@ -579,27 +611,39 @@ function readHistory(): string[] {
   }
 }
 
-function SearchPage({ seed }: { seed: string }) {
+const DISCOVER_QUERY = 'new music';
+
+function SearchPage({
+  query,
+  nonce,
+  onQueryChange,
+}: {
+  query: string;
+  nonce: number;
+  onQueryChange: (value: string) => void;
+}) {
   const app = useApp();
   const settings = useSettings();
-  const [query, setQuery] = useState(seed);
+  const [shownQuery, setShownQuery] = useState(DISCOVER_QUERY);
   const [results, setResults] = useState<Track[]>([]);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
   const [history, setHistory] = useState<string[]>(readHistory);
   const [hiddenExplicit, setHiddenExplicit] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
   const seqRef = useRef(0);
+  const debounceRef = useRef(0);
 
   const run = useCallback(
     async (raw: string) => {
       const value = raw.trim();
-      if (!value) return;
+      const discover = !value;
+      const term = discover ? DISCOVER_QUERY : value;
       const seq = (seqRef.current += 1);
       setStatus('loading');
       setError('');
+      setShownQuery(term);
       try {
-        const res = await api.ytSearch(value);
+        const res = await api.ytSearch(term);
         if (seq !== seqRef.current) return;
         const all = res.tracks.map(ytTrack);
         const explicit = /\(explicit\)|\bexplicit\b|uncensored|dirty version/i;
@@ -608,9 +652,9 @@ function SearchPage({ seed }: { seed: string }) {
         setResults(visible);
         setStatus('ready');
         app.addTracks(visible);
-        if (settings.searchHistory) {
+        if (!discover && settings.searchHistory) {
           setHistory((prev) => {
-            const next = [value, ...prev.filter((item) => item !== value)].slice(0, 8);
+            const next = [term, ...prev.filter((item) => item !== term)].slice(0, 8);
             try {
               localStorage.setItem(SEARCH_KEY, JSON.stringify(next));
             } catch {
@@ -628,68 +672,37 @@ function SearchPage({ seed }: { seed: string }) {
     [app, settings.explicitFilter, settings.searchHistory],
   );
 
-  useEffect(() => {
-    if (seed) {
-      setQuery(seed);
-      void run(seed);
-    } else {
-      inputRef.current?.focus();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seed]);
+  const runRef = useRef(run);
+  runRef.current = run;
+  const mountedRef = useRef(false);
+  const lastNonceRef = useRef(0);
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    void run(query);
-  }
+  // Auto-load when the Search view opens (empty input = discovery feed).
+  // Typing is debounced; pressing Enter (nonce) searches at once.
+  useEffect(() => {
+    const firstRun = !mountedRef.current;
+    const submitRun = nonce !== lastNonceRef.current;
+    mountedRef.current = true;
+    lastNonceRef.current = nonce;
+    window.clearTimeout(debounceRef.current);
+    if (firstRun || submitRun) {
+      void runRef.current(query);
+    } else {
+      debounceRef.current = window.setTimeout(() => {
+        void runRef.current(query);
+      }, 420);
+    }
+    return () => window.clearTimeout(debounceRef.current);
+  }, [query, nonce]);
 
   return (
     <div className="search-page">
-      <form className="search-bar glass" onSubmit={submit} role="search">
-        <Search size={20} />
-        <input
-          id="search-input"
-          ref={inputRef}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Songs, artists, albums on YouTube Music"
-          aria-label="Search YouTube Music"
-          autoComplete="off"
-          enterKeyHint="search"
-        />
-        {query && (
-          <button
-            type="button"
-            className="lg-icon-btn"
-            onClick={() => {
-              setQuery('');
-              setResults([]);
-              setStatus('idle');
-              inputRef.current?.focus();
-            }}
-            aria-label="Clear search"
-          >
-            <X size={17} />
-          </button>
-        )}
-        <button className="pill-btn pill-btn--primary search-go" type="submit" disabled={!query.trim() || status === 'loading'}>
-          {status === 'loading' ? <span className="spinner spinner--sm" /> : 'Search'}
-        </button>
-      </form>
-
-      {history.length > 0 && status === 'idle' && (
+      {history.length > 0 && !query.trim() && status !== 'error' && (
         <div className="search-history">
           <span className="search-history-label">Recent</span>
           {settings.searchHistory &&
             history.map((item) => (
-              <button
-                key={item}
-                className="chip glass"
-                onClick={() => {
-                  setQuery(item);
-                  void run(item);
-                }}
-              >
+              <button key={item} className="chip glass" onClick={() => onQueryChange(item)}>
                 {item}
               </button>
             ))}
@@ -711,11 +724,11 @@ function SearchPage({ seed }: { seed: string }) {
         </div>
       )}
 
-      {status === 'idle' && (
+      {status === 'loading' && results.length === 0 && (
         <EmptyState
-          icon={<Search size={24} />}
-          title="Search real YouTube Music results"
-          body="Results come from YouTube Music through the Lumi backend. Pick a song to stream it, add it to your queue, or download it for offline play."
+          icon={<span className="spinner" />}
+          title="Loading YouTube Music results"
+          body="Searching the real YouTube Music catalogue through the Lumi backend."
         />
       )}
 
@@ -741,7 +754,13 @@ function SearchPage({ seed }: { seed: string }) {
       {results.length > 0 && (
         <section className="results">
           <div className="shelf-head">
-            <h2>{status === 'loading' ? 'Searching…' : `Results for “${query.trim()}”`}</h2>
+            <h2>
+              {status === 'loading'
+                ? 'Searching…'
+                : shownQuery === DISCOVER_QUERY
+                  ? 'Discover on YouTube Music'
+                  : `Results for “${shownQuery}”`}
+            </h2>
             <div className="results-head-actions">
               {hiddenExplicit > 0 && <span className="shelf-note">{hiddenExplicit} explicit results hidden by your filter</span>}
               <button className="pill-btn pill-btn--ghost" onClick={() => app.playTracks(results, 0)}>
@@ -788,10 +807,10 @@ function LibraryPage({ onOpenOnboarding }: { onOpenOnboarding: () => void }) {
         <form className="start-form start-form--tight" onSubmit={submitImport}>
           <input
             className="text-input"
-            placeholder="Import a YouTube Music playlist link or ID"
+            placeholder="Playlist link, ID or name (e.g. Viva La Vida)"
             value={importDraft}
             onChange={(event) => setImportDraft(event.target.value)}
-            aria-label="YouTube Music playlist URL or ID"
+            aria-label="YouTube Music playlist link, ID or name"
           />
           <button className="pill-btn pill-btn--primary" type="submit" disabled={!importDraft.trim() || app.syncing}>
             {app.syncing ? <span className="spinner spinner--sm" /> : <Plus size={15} />} Import
@@ -996,14 +1015,27 @@ function Shell() {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [npTab, setNpTab] = useState<'queue' | 'info' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [searchSeed, setSearchSeed] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchNonce, setSearchNonce] = useState(0);
   const scrollRef = useRef<HTMLElement>(null);
+  const tintStyle = useTrackTint(app.currentTrack?.art);
 
   const navigate = useCallback((next: Page) => {
-    if (next !== 'search') setSearchSeed('');
     setPage(next);
     scrollRef.current?.scrollTo({ top: 0, behavior: settings.reduceMotion ? 'auto' : 'smooth' });
+    if (next === 'search') window.setTimeout(() => document.getElementById('search-input')?.focus(), 60);
   }, [settings.reduceMotion]);
+
+  const updateSearchQuery = useCallback((value: string) => {
+    setSearchQuery(value);
+    setPage((prev) => (prev === 'search' ? prev : 'search'));
+    scrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const submitSearch = useCallback(() => {
+    setPage('search');
+    setSearchNonce((n) => n + 1);
+  }, []);
 
   const openQueue = useCallback(() => {
     setNpTab('queue');
@@ -1046,13 +1078,20 @@ function Shell() {
   }, [app.currentTrack, nowPlayingOpen]);
 
   return (
-    <div className={`app ${settings.reduceMotion ? 'reduce-motion' : ''} ${app.currentTrack ? 'has-track' : ''}`}>
-      <AmbientLayer art={app.currentTrack?.art} boost={nowPlayingOpen} />
+    <div className={`app ${settings.reduceMotion ? 'reduce-motion' : ''} ${app.currentTrack ? 'has-track' : ''}`} style={tintStyle}>
+      <AmbientLayer boost={nowPlayingOpen} />
       <div className="app-frame">
         <Sidebar page={page} onNavigate={navigate} onOpenSettings={() => setSettingsOpen(true)} onOpenOnboarding={() => app.setOnboardingOpen(true)} />
 
         <div className="app-main">
-          <TopBar title={PAGE_TITLES[page]} onOpenSettings={() => setSettingsOpen(true)} onOpenOnboarding={() => app.setOnboardingOpen(true)} />
+          <TopBar
+            title={PAGE_TITLES[page]}
+            searchQuery={searchQuery}
+            onSearchChange={updateSearchQuery}
+            onSearchSubmit={submitSearch}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenOnboarding={() => app.setOnboardingOpen(true)}
+          />
           <main className="page" ref={scrollRef} id="page-scroll">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
@@ -1060,10 +1099,10 @@ function Shell() {
                 initial={{ opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: settings.reduceMotion ? 0.01 : 0.24, ease: 'easeOut' }}
+                transition={{ duration: settings.reduceMotion ? 0.01 : 0.22, ease: [0.22, 1, 0.36, 1] }}
               >
                 {page === 'home' && <HomePage onNavigate={navigate} onOpenOnboarding={() => app.setOnboardingOpen(true)} />}
-                {page === 'search' && <SearchPage seed={searchSeed} />}
+                {page === 'search' && <SearchPage query={searchQuery} nonce={searchNonce} onQueryChange={updateSearchQuery} />}
                 {page === 'library' && <LibraryPage onOpenOnboarding={() => app.setOnboardingOpen(true)} />}
               </motion.div>
             </AnimatePresence>

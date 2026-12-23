@@ -20,12 +20,18 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../lib/settings';
 import { useApp } from '../lib/store';
-import { formatBytes, formatTime } from '../lib/types';
-import { LogoMark, SourceBadge } from './Brand';
+import { cleanTitle, formatBytes, formatTime } from '../lib/types';
+import { LogoMark, SourceBadge, SourceIcon } from './Brand';
 import WaveProgress from './WaveProgress';
 
-const spring = { type: 'spring' as const, stiffness: 460, damping: 31, mass: 0.75 };
+const spring = { type: 'spring' as const, stiffness: 300, damping: 32, mass: 0.9 };
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+
+function compactError(code: string, message: string): string {
+  if (code === 'YT_BOT_CHECK') return 'YouTube bot check blocked this stream. Connect Spotify in Settings to use a fallback, or set YT_MUSIC_COOKIE on the backend.';
+  if (code === 'GOOGLE_NOT_CONFIGURED') return 'Google sign-in is not configured on the backend. You can keep listening as a guest.';
+  return message;
+}
 
 export function NowPlaying({
   tab,
@@ -62,15 +68,15 @@ export function NowPlaying({
       aria-label="Now playing"
     >
       <header className="np-top">
-        <button className="lg-icon-btn" onClick={onClose} aria-label="Close now playing">
-          <ChevronDown size={22} />
+        <button className="lg-icon-btn" onClick={onOpenSettings} aria-label="Playback settings">
+          <Settings2 size={19} />
         </button>
         <div className="np-top-label">
           <span>Playing from {track.source === 'spotify' ? 'Spotify' : 'YouTube Music'}</span>
           <SourceBadge source={track.source} label={false} />
         </div>
-        <button className="lg-icon-btn" onClick={onOpenSettings} aria-label="Playback settings">
-          <Settings2 size={19} />
+        <button className="lg-icon-btn" onClick={onClose} aria-label="Close now playing">
+          <ChevronDown size={22} />
         </button>
       </header>
 
@@ -105,11 +111,12 @@ export function NowPlaying({
             <div className="np-titles-text">
               <motion.h2
                 key={track.title}
-                initial={{ opacity: 0, y: 8 }}
+                title={track.title}
+                initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.24 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               >
-                {track.title}
+                {cleanTitle(track.title, track.artist)}
               </motion.h2>
               <p>
                 {track.artist}
@@ -149,17 +156,44 @@ export function NowPlaying({
             </div>
           </div>
 
+          {app.playbackStatus && !app.playError && (
+            <motion.div
+              className={`np-error np-status np-status--${app.playbackStatus.kind}`}
+              role="status"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <SourceIcon source="spotify" size={18} />
+              <div className="np-error-body">
+                <strong>{app.playbackStatus.pill}</strong>
+                <p>{app.playbackStatus.detail}</p>
+                {app.playbackStatus.externalUrl && (
+                  <div className="np-error-actions">
+                    <a className="pill-btn pill-btn--ghost" href={app.playbackStatus.externalUrl} target="_blank" rel="noreferrer">
+                      Open in Spotify
+                    </a>
+                  </div>
+                )}
+              </div>
+              <button className="lg-icon-btn np-error-x" onClick={app.dismissError} aria-label="Dismiss playback status" title="Dismiss">
+                <X size={15} />
+              </button>
+            </motion.div>
+          )}
+
           {app.playError && (
             <motion.div
               className="np-error"
               role="alert"
-              initial={{ opacity: 0, y: -6 }}
+              initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
               <AlertTriangle size={18} />
-              <div>
+              <div className="np-error-body">
                 <strong>Playback problem{app.playError.code.startsWith('YT_') ? ' · YouTube Music' : ''}</strong>
-                <p>{app.playError.message}</p>
+                <p>{compactError(app.playError.code, app.playError.message)}</p>
                 <div className="np-error-actions">
                   <button className="pill-btn" onClick={() => app.playAt(app.queueIndex)}>
                     Try again
@@ -169,6 +203,9 @@ export function NowPlaying({
                   </button>
                 </div>
               </div>
+              <button className="lg-icon-btn np-error-x" onClick={app.dismissError} aria-label="Dismiss playback message" title="Dismiss">
+                <X size={15} />
+              </button>
             </motion.div>
           )}
 
@@ -262,6 +299,7 @@ export function NowPlaying({
             </button>
             <span className="np-chip np-chip--static">{qualityLabel}</span>
             {cached && <span className="np-chip np-chip--ok">Offline copy</span>}
+            {app.playbackStatus && <span className="np-chip np-chip--ok np-chip--fallback">{app.playbackStatus.pill}</span>}
           </div>
 
           <AnimatePresence initial={false} mode="wait">
@@ -269,10 +307,10 @@ export function NowPlaying({
               <motion.div
                 key="queue"
                 className="np-panel"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.24, ease: 'easeOut' }}
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               >
                 <div className="np-panel-head">
                   <span>Up next</span>
@@ -317,21 +355,31 @@ export function NowPlaying({
               <motion.div
                 key="info"
                 className="np-panel"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.24, ease: 'easeOut' }}
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               >
                 <dl className="info-grid">
+                  <dt>Full title</dt>
+                  <dd>{track.title}</dd>
                   <dt>Source</dt>
                   <dd>{track.source === 'spotify' ? 'Spotify Web API' : 'YouTube Music (InnerTube via Lumi backend)'}</dd>
                   <dt>Stream</dt>
                   <dd>
-                    {track.source === 'spotify'
-                      ? 'Spotify Web Playback SDK (Premium)'
-                      : cached
-                        ? 'Offline copy from IndexedDB cache'
-                        : `Streamed through ${app.backendAddress}`}
+                    {app.playbackStatus
+                      ? app.playbackStatus.kind === 'spotify-preview'
+                        ? 'Spotify 30-second preview (YouTube Music fallback)'
+                        : app.playbackStatus.kind === 'spotify-sdk'
+                          ? 'Spotify Web Playback SDK (YouTube Music fallback)'
+                          : app.playbackStatus.kind === 'spotify-external'
+                            ? 'External Spotify link (YouTube Music blocked this stream)'
+                            : 'No Spotify match found for fallback'
+                      : track.source === 'spotify'
+                        ? 'Spotify Web Playback SDK (Premium)'
+                        : cached
+                          ? 'Offline copy from IndexedDB cache'
+                          : `Streamed through ${app.backendAddress}`}
                   </dd>
                   <dt>Quality rule</dt>
                   <dd>{qualityLabel}</dd>
@@ -367,7 +415,6 @@ export function NowPlaying({
         <button className="text-btn" onClick={closeAfter(onClose)}>
           <Trash2 size={14} /> Close player
         </button>
-        <span className="np-foot-hint">Space: play/pause · ← →: seek · Esc: close</span>
       </footer>
     </motion.div>
   );

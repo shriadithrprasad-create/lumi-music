@@ -15,7 +15,7 @@ import { useSettings } from '../lib/settings';
 import { useApp, type ConnectionInfo } from '../lib/store';
 import { formatBytes, type Quality } from '../lib/types';
 
-const spring = { type: 'spring' as const, stiffness: 420, damping: 34 };
+const spring = { type: 'spring' as const, stiffness: 300, damping: 34, mass: 0.9 };
 
 function Toggle({
   label,
@@ -226,11 +226,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                       <LogOut size={15} /> Sign out
                     </button>
                   ) : (
-                    <button
-                      className="pill-btn"
-                      onClick={app.signInGoogle}
-                      disabled={!app.health?.googleAuth.configured}
-                    >
+                    <button className="pill-btn" onClick={app.signInGoogle}>
                       <LogIn size={15} /> Sign in
                     </button>
                   )}
@@ -245,18 +241,14 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                     <p className="conn-detail">{app.connections.ytmusic.title}</p>
                     <p className="conn-detail conn-detail--muted">{app.connections.ytmusic.detail}</p>
                   </div>
-                  <button
-                    className="pill-btn"
-                    onClick={() => void app.syncYoutubeLibrary()}
-                    disabled={!app.health?.youtubeMusic.libraryAccount || app.syncing}
-                  >
+                  <button className="pill-btn" onClick={() => void app.syncYoutubeLibrary()} disabled={app.syncing}>
                     <RefreshCw size={15} /> Sync library
                   </button>
                 </div>
                 <div className="set-inline">
                   <input
                     className="text-input"
-                    placeholder="Paste a YouTube Music playlist link or ID"
+                    placeholder="Playlist link, ID or name (e.g. Viva La Vida)"
                     value={importDraft}
                     onChange={(event) => setImportDraft(event.target.value)}
                     onKeyDown={(event) => {
@@ -266,7 +258,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                         });
                       }
                     }}
-                    aria-label="YouTube Music playlist URL or ID"
+                    aria-label="YouTube Music playlist link, ID or name"
                   />
                   <button
                     className="pill-btn"
@@ -378,6 +370,12 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
 
               {/* ---------- Playback ---------- */}
               <Section icon={<ArrowDownToLine size={15} />} title="Playback">
+                <Toggle
+                  label="Spotify playback fallback"
+                  hint="When YouTube Music blocks a stream (for example a bot check), match the song on Spotify and play it through the Web Playback SDK or a 30-second preview if Spotify is connected. No Google sign-in needed."
+                  checked={settings.spotifyFallback}
+                  onChange={(value) => app.updateSettings({ spotifyFallback: value })}
+                />
                 <Toggle
                   label="Audio normalization (loudness leveling)"
                   hint="Runs a compressor/limiter on the stream to even out loud and quiet tracks."
@@ -506,8 +504,8 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
               {/* ---------- Ambient & UI ---------- */}
               <Section icon={<Server size={15} />} title="Ambient lighting & UI">
                 <Toggle
-                  label="Ambient glow (Windows 11 OOBE style)"
-                  hint="Soft drifting light behind the app, tinted from the active album art and clamped to warm ember tones."
+                  label="Ambient glow"
+                  hint="Soft drifting monochrome light behind the app. The player surface takes a subtle tint from the active artwork."
                   checked={settings.ambient}
                   onChange={(value) => app.updateSettings({ ambient: value })}
                 />
@@ -527,7 +525,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
                   onChange={(value) => app.updateSettings({ reduceMotion: value })}
                 />
                 <Toggle
-                  label="One UI 9 wave progress bar"
+                  label="Wave progress bar"
                   hint="Shows animated wave lines inside the progress fill. Off = plain rounded bar."
                   checked={settings.waveProgress}
                   onChange={(value) => app.updateSettings({ waveProgress: value })}

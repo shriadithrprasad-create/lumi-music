@@ -29,6 +29,7 @@ export interface Settings {
   // Connections
   backendUrl: string;
   spotifyClientId: string;
+  spotifyFallback: boolean;
   liveSync: boolean;
 }
 
@@ -54,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = {
   waveProgress: true,
   backendUrl: '',
   spotifyClientId: '',
+  spotifyFallback: true,
   liveSync: true,
 };
 
@@ -90,6 +92,7 @@ function sanitize(input: Partial<Settings>): Settings {
     ambient: Boolean(s.ambient),
     reduceMotion: Boolean(s.reduceMotion),
     waveProgress: Boolean(s.waveProgress),
+    spotifyFallback: s.spotifyFallback !== false,
     liveSync: Boolean(s.liveSync),
     backendUrl: String(s.backendUrl || '').trim().replace(/\/$/, ''),
     spotifyClientId: String(s.spotifyClientId || '').trim(),

@@ -42,7 +42,9 @@ import {
   fetchSpotifyProfile,
   getSpotifyToken,
   getStoredSpotifyProfile,
+  hasSpotifySession,
   importSpotifyLibrary,
+  searchSpotifyTrack,
   spotifySetSaved,
   SpotifySdkPlayer,
   type SpotifyProfile,
@@ -92,6 +94,15 @@ export interface PlayError {
   trackKey?: string;
 }
 
+export type PlaybackStatusKind = 'spotify-preview' | 'spotify-sdk' | 'spotify-external' | 'spotify-unavailable';
+
+export interface PlaybackStatus {
+  kind: PlaybackStatusKind;
+  pill: string;
+  detail: string;
+  externalUrl?: string;
+}
+
 interface AppApi {
   settings: ReturnType<typeof getSettings>;
   updateSettings: typeof updateSettings;
@@ -130,6 +141,8 @@ interface AppApi {
   isPlaying: boolean;
   buffering: boolean;
   playError: PlayError | null;
+  playbackStatus: PlaybackStatus | null;
+  dismissError: () => void;
   repeat: RepeatMode;
   shuffle: boolean;
   volume: number;
@@ -270,6 +283,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [playError, setPlayError] = useState<PlayError | null>(null);
+  const [playbackStatus, setPlaybackStatus] = useState<PlaybackStatus | null>(null);
   const [repeat, setRepeatState] = useState<RepeatMode>('off');
   const [shuffle, setShuffle] = useState(false);
   const [volume, setVolumeState] = useState(1);
@@ -293,11 +307,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   isPlayingRef.current = isPlaying;
   const playErrorRef = useRef(playError);
   playErrorRef.current = playError;
+  const playbackStatusRef = useRef<PlaybackStatus | null>(playbackStatus);
+  playbackStatusRef.current = playbackStatus;
 
   const engineRef = useRef<AudioEngine | null>(null);
   if (!engineRef.current) engineRef.current = new AudioEngine();
   const spotifyPlayerRef = useRef<SpotifySdkPlayer | null>(null);
   const spotifyPosRef = useRef({ position: 0, at: 0, playing: false, duration: 0 });
+  const playModeRef = useRef<'engine' | 'spotify-sdk' | 'spotify-preview' | 'spotify-external'>('engine');
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewEndedRef = useRef<() => void>(() => undefined);
+  const previewFailedRef = useRef<() => void>(() => undefined);
+  const fallbackTryingRef = useRef(false);
+  const spotifyProfileRef = useRef(spotifyProfile);
+  spotifyProfileRef.current = spotifyProfile;
   const loadingRef = useRef(0);
   const blobUrlRef = useRef<string | null>(null);
   const preloadedRef = useRef<{ index: number; key: string; url: string; objectUrl: boolean } | null>(null);
@@ -337,6 +360,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const ensurePreviewAudio = useCallback((): HTMLAudioElement => {
+    if (previewAudioRef.current) return previewAudioRef.current;
+    const audio = new Audio();
+    audio.preload = 'auto';
+    audio.setAttribute('playsinline', '');
+    audio.addEventListener('timeupdate', () => {
+      if (playModeRef.current !== 'spotify-preview') return;
+      updateMediaSessionPosition(audio.currentTime, Number.isFinite(audio.duration) ? audio.duration : undefined);
+    });
+    audio.addEventListener('playing', () => {
+      if (playModeRef.current !== 'spotify-preview') return;
+      setBuffering(false);
+      setIsPlaying(true);
+      updatePlaybackState('playing');
+    });
+    audio.addEventListener('pause', () => {
+      if (playModeRef.current !== 'spotify-preview') return;
+      setIsPlaying(false);
+      updatePlaybackState('paused');
+    });
+    audio.addEventListener('waiting', () => {
+      if (playModeRef.current === 'spotify-preview') setBuffering(true);
+    });
+    audio.addEventListener('canplay', () => {
+      if (playModeRef.current === 'spotify-preview') setBuffering(false);
+    });
+    audio.addEventListener('ended', () => previewEndedRef.current());
+    audio.addEventListener('error', () => previewFailedRef.current());
+    previewAudioRef.current = audio;
+    return audio;
+  }, [updateMediaSessionPosition]);
+
   const ensureSpotifyPlayer = useCallback((): SpotifySdkPlayer => {
     if (spotifyPlayerRef.current) return spotifyPlayerRef.current;
     const player = new SpotifySdkPlayer({
@@ -355,6 +410,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         updatePlaybackState(state.paused ? 'paused' : 'playing');
       },
       onError: (code, message) => {
+        // A failed Spotify SDK attempt during fallback falls through to a preview or link.
+        if (fallbackTryingRef.current) return;
         setPlayError({ code, message, trackKey: currentKeyRef.current ?? undefined });
         setBuffering(false);
         setIsPlaying(false);
@@ -370,7 +427,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setBuffering(false);
     setIsPlaying(false);
     updatePlaybackState('paused');
+    playModeRef.current = 'engine';
     engineRef.current?.stop();
+    previewAudioRef.current?.pause();
   }, []);
 
   const resolveUrl = useCallback(async (track: Track, quality: string): Promise<{ url: string; objectUrl: boolean }> => {
@@ -383,6 +442,102 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await checkStream(url);
     return { url, objectUrl: false };
   }, []);
+
+  /**
+   * Spotify fallback: when YouTube Music blocks a stream, match the track on Spotify
+   * and play it through the Web Playback SDK (Premium), a 30-second preview, or an external link.
+   */
+  const applySpotifyFallback = useCallback(
+    async (track: Track, token: number, autoplay: boolean): Promise<void> => {
+      setBuffering(true);
+      setPlayError(null);
+      engineRef.current?.stop();
+      releaseBlob();
+      const match = await searchSpotifyTrack(track.title, track.artist);
+      if (token !== loadingRef.current) return;
+      if (!match) {
+        playModeRef.current = 'spotify-external';
+        const status: PlaybackStatus = {
+          kind: 'spotify-unavailable',
+          pill: 'Spotify fallback: no match',
+          detail: `YouTube Music blocked “${track.title}”. Spotify is connected, but no close match was found. Try searching for this song on Spotify, or set YT_MUSIC_COOKIE on the backend.`,
+        };
+        playbackStatusRef.current = status;
+        setPlaybackStatus(status);
+        setBuffering(false);
+        setIsPlaying(false);
+        updatePlaybackState('paused');
+        return;
+      }
+      const premium = spotifyProfileRef.current?.product === 'premium';
+      if (premium && autoplay) {
+        fallbackTryingRef.current = true;
+        try {
+          const player = ensureSpotifyPlayer();
+          spotifyPosRef.current = { position: 0, at: performance.now(), playing: false, duration: match.duration || track.duration };
+          await player.play(match.id);
+          fallbackTryingRef.current = false;
+          if (token !== loadingRef.current) return;
+          playModeRef.current = 'spotify-sdk';
+          const status: PlaybackStatus = {
+            kind: 'spotify-sdk',
+            pill: 'Spotify fallback playing',
+            detail: `YouTube Music blocked this stream. Playing the Spotify match “${match.title}” by ${match.artist} with the Spotify Web Playback SDK.`,
+            externalUrl: match.externalUrl,
+          };
+          playbackStatusRef.current = status;
+          setPlaybackStatus(status);
+          setBuffering(false);
+          updatePlaybackState('playing');
+          markRecent(track.key);
+          return;
+        } catch {
+          fallbackTryingRef.current = false;
+          /* fall through to preview or external link */
+          if (token !== loadingRef.current) return;
+        }
+      }
+      if (match.previewUrl && autoplay) {
+        try {
+          const audio = ensurePreviewAudio();
+          audio.volume = mutedRef.current ? 0 : volumeRef.current;
+          audio.src = match.previewUrl;
+          audio.currentTime = 0;
+          playModeRef.current = 'spotify-preview';
+          const status: PlaybackStatus = {
+            kind: 'spotify-preview',
+            pill: 'Spotify preview',
+            detail: `YouTube Music blocked this stream. Playing a 30-second Spotify preview match: “${match.title}” by ${match.artist}.`,
+            externalUrl: match.externalUrl,
+          };
+          playbackStatusRef.current = status;
+          setPlaybackStatus(status);
+          await audio.play();
+          if (token !== loadingRef.current) return;
+          setBuffering(false);
+          updatePlaybackState('playing');
+          markRecent(track.key);
+          return;
+        } catch {
+          /* fall through to external link */
+          if (token !== loadingRef.current) return;
+        }
+      }
+      playModeRef.current = 'spotify-external';
+      const status: PlaybackStatus = {
+        kind: 'spotify-external',
+        pill: 'Open in Spotify',
+        detail: `YouTube Music blocked this stream. Spotify matched “${match.title}” by ${match.artist}, but in-app streaming is not available for it. In-app Spotify playback needs Premium with a registered redirect URI, and previews may be missing for this track.`,
+        externalUrl: match.externalUrl,
+      };
+      playbackStatusRef.current = status;
+      setPlaybackStatus(status);
+      setBuffering(false);
+      setIsPlaying(false);
+      updatePlaybackState('paused');
+    },
+    [ensurePreviewAudio, ensureSpotifyPlayer, markRecent, releaseBlob],
+  );
 
   const downloadTrack = useCallback(async (key: string): Promise<boolean> => {
     const track = libraryRef.current.tracks[key];
@@ -462,9 +617,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCurrentKey(key);
     updateMediaMetadata(track);
     setPlayError(null);
+    playbackStatusRef.current = null;
+    setPlaybackStatus(null);
     setBuffering(true);
     crossfadeArmedRef.current = false;
     clearPreloaded();
+    previewAudioRef.current?.pause();
+    playModeRef.current = track.source === 'spotify' ? 'spotify-sdk' : 'engine';
     try {
       if (track.source === 'spotify') {
         engineRef.current?.stop();
@@ -475,21 +634,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (token !== loadingRef.current) return;
       } else {
         const s = settingsRef.current;
-        const { url, objectUrl } = await resolveUrl(track, qualityNow());
-        if (token !== loadingRef.current) {
-          if (objectUrl) URL.revokeObjectURL(url);
-          return;
+        try {
+          const { url, objectUrl } = await resolveUrl(track, qualityNow());
+          if (token !== loadingRef.current) {
+            if (objectUrl) URL.revokeObjectURL(url);
+            return;
+          }
+          releaseBlob();
+          if (objectUrl) blobUrlRef.current = url;
+          await engineRef.current!.load(url, {
+            autoplay,
+            volume: mutedRef.current ? 0 : volumeRef.current,
+            rate: s.speed,
+            preservePitch: s.preservePitch,
+            normalize: s.normalize,
+          });
+          if (token !== loadingRef.current) return;
+        } catch (streamError) {
+          if (token !== loadingRef.current) return;
+          const code = streamError instanceof ApiError ? streamError.code : '';
+          const blocked = code.startsWith('YT_') || code === 'AUDIO_ERROR';
+          if (settingsRef.current.spotifyFallback && blocked && hasSpotifySession()) {
+            await applySpotifyFallback(track, token, autoplay);
+            return;
+          }
+          throw streamError;
         }
-        releaseBlob();
-        if (objectUrl) blobUrlRef.current = url;
-        await engineRef.current!.load(url, {
-          autoplay,
-          volume: mutedRef.current ? 0 : volumeRef.current,
-          rate: s.speed,
-          preservePitch: s.preservePitch,
-          normalize: s.normalize,
-        });
-        if (token !== loadingRef.current) return;
       }
       indexRef.current = index;
       setQueueIndex(index);
@@ -505,7 +675,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (token !== loadingRef.current) return;
       fail(error, key);
     }
-  }, [clearPreloaded, ensureSpotifyPlayer, fail, markRecent, maybeAutoCache, maybePreloadNext, qualityNow, releaseBlob, resolveUrl]);
+  }, [applySpotifyFallback, clearPreloaded, ensureSpotifyPlayer, fail, markRecent, maybeAutoCache, maybePreloadNext, qualityNow, releaseBlob, resolveUrl]);
 
   const runCrossfade = useCallback(async (nextIndex: number, track: Track, seconds: number) => {
     if (crossfadingRef.current) return;
@@ -564,6 +734,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     preloadedRef.current = null;
     if (repeatRef.current === 'one') {
+      if (playModeRef.current === 'spotify-preview') {
+        const audio = previewAudioRef.current;
+        if (audio) {
+          audio.currentTime = 0;
+          void audio.play().catch(() => undefined);
+        }
+        return;
+      }
       engineRef.current?.seek(0);
       void engineRef.current?.play();
       return;
@@ -608,6 +786,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   });
 
+  // Preview audio events use refs so they always see the latest handlers.
+  useEffect(() => {
+    previewEndedRef.current = () => {
+      if (playModeRef.current !== 'spotify-preview') return;
+      handleEnded();
+    };
+    previewFailedRef.current = () => {
+      if (playModeRef.current !== 'spotify-preview') return;
+      const status = playbackStatusRef.current;
+      if (status?.externalUrl) {
+        const nextStatus: PlaybackStatus = {
+          kind: 'spotify-external',
+          pill: 'Open in Spotify',
+          detail: 'The Spotify preview could not play in this app. Open the matched track in Spotify instead.',
+          externalUrl: status.externalUrl,
+        };
+        playbackStatusRef.current = nextStatus;
+        setPlaybackStatus(nextStatus);
+      } else {
+        playbackStatusRef.current = null;
+        setPlaybackStatus(null);
+      }
+      playModeRef.current = 'spotify-external';
+      setBuffering(false);
+      setIsPlaying(false);
+      updatePlaybackState('paused');
+    };
+  });
+
   const getPosition = useCallback((): number => {
     const key = currentKeyRef.current;
     const track = key ? libraryRef.current.tracks[key] : null;
@@ -616,6 +823,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const extra = s.playing ? (performance.now() - s.at) / 1000 : 0;
       return Math.max(0, s.position + extra);
     }
+    if (playModeRef.current === 'spotify-preview') {
+      const audio = previewAudioRef.current;
+      return audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    }
     return engineRef.current?.getPosition() ?? 0;
   }, []);
 
@@ -623,6 +834,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const key = currentKeyRef.current;
     const track = key ? libraryRef.current.tracks[key] : null;
     if (track?.source === 'spotify') return spotifyPosRef.current.duration || track.duration || 0;
+    if (playModeRef.current === 'spotify-preview') {
+      const audio = previewAudioRef.current;
+      return (audio && Number.isFinite(audio.duration) && audio.duration) || track?.duration || 0;
+    }
     return engineRef.current?.getDuration() || track?.duration || 0;
   }, []);
 
@@ -634,6 +849,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (track.source === 'spotify') {
       void spotifyPlayerRef.current?.seek(clamped).catch((error) => fail(error, key ?? undefined));
       spotifyPosRef.current = { ...spotifyPosRef.current, position: clamped, at: performance.now(), playing: isPlayingRef.current };
+    } else if (playModeRef.current === 'spotify-preview') {
+      const audio = previewAudioRef.current;
+      if (audio && Number.isFinite(audio.duration)) audio.currentTime = Math.min(clamped, audio.duration);
     } else {
       engineRef.current?.seek(clamped);
     }
@@ -689,6 +907,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       else void player.resume().catch((error) => fail(error, key));
       return;
     }
+    if (playModeRef.current === 'spotify-external') {
+      const url = playbackStatusRef.current?.externalUrl;
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (playModeRef.current === 'spotify-preview') {
+      const audio = previewAudioRef.current;
+      if (!audio) {
+        void loadTrack(indexRef.current, true);
+        return;
+      }
+      if (isPlayingRef.current) audio.pause();
+      else void audio.play().catch((error) => fail(error, key));
+      return;
+    }
     if (isPlayingRef.current) engineRef.current?.pause();
     else void engineRef.current?.play();
   }, [fail, loadTrack]);
@@ -701,7 +934,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (target >= q.length) {
       if (repeatRef.current === 'all') target = 0;
       else {
+        playModeRef.current = 'engine';
+        previewAudioRef.current?.pause();
         engineRef.current?.stop();
+        setIsPlaying(false);
         updatePlaybackState('none');
         return;
       }
@@ -725,9 +961,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const retire = useCallback(() => {
     loadingRef.current += 1;
     clearPreloaded();
+    playModeRef.current = 'engine';
     engineRef.current?.stop();
+    previewAudioRef.current?.pause();
     spotifyPlayerRef.current?.pause().catch(() => undefined);
     releaseBlob();
+    playbackStatusRef.current = null;
+    setPlaybackStatus(null);
     setIsPlaying(false);
     setBuffering(false);
     setQueue([]);
@@ -739,6 +979,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     updateMediaMetadata(null);
     updatePlaybackState('none');
   }, [clearPreloaded, releaseBlob]);
+
+  const dismissError = useCallback(() => {
+    setPlayError(null);
+    playbackStatusRef.current = null;
+    setPlaybackStatus(null);
+  }, []);
 
   const setRepeat = useCallback((mode: RepeatMode) => {
     repeatRef.current = mode;
@@ -772,6 +1018,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setMuted(false);
     }
     engineRef.current?.setVolume(v);
+    if (previewAudioRef.current) previewAudioRef.current.volume = v;
   }, []);
 
   const toggleMute = useCallback(() => {
@@ -779,6 +1026,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mutedRef.current = nextMuted;
     setMuted(nextMuted);
     engineRef.current?.setVolume(nextMuted ? 0 : volumeRef.current);
+    if (previewAudioRef.current) previewAudioRef.current.volume = nextMuted ? 0 : volumeRef.current;
   }, []);
 
   const addToQueue = useCallback((key: string, playNext = false) => {
@@ -830,6 +1078,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [settings.normalize]);
   useEffect(() => {
     engineRef.current?.setVolume(muted ? 0 : volume);
+    if (previewAudioRef.current) previewAudioRef.current.volume = muted ? 0 : volume;
   }, [muted, volume]);
 
   // ---------- media session ----------
@@ -842,6 +1091,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (track?.source === 'spotify') {
           if (spotifyPlayerRef.current) void spotifyPlayerRef.current.resume().catch((e) => fail(e, key));
           else void loadTrack(indexRef.current, true);
+        } else if (playModeRef.current === 'spotify-external') {
+          const url = playbackStatusRef.current?.externalUrl;
+          if (url) window.open(url, '_blank', 'noopener,noreferrer');
+        } else if (playModeRef.current === 'spotify-preview') {
+          const audio = previewAudioRef.current;
+          if (audio) void audio.play().catch((e) => fail(e, key));
+          else void loadTrack(indexRef.current, true);
         } else if (playErrorRef.current) void loadTrack(indexRef.current, true);
         else void engineRef.current?.play();
       },
@@ -849,6 +1105,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const key = currentKeyRef.current;
         const track = key ? libraryRef.current.tracks[key] : null;
         if (track?.source === 'spotify') void spotifyPlayerRef.current?.pause().catch(() => undefined);
+        else if (playModeRef.current === 'spotify-preview') previewAudioRef.current?.pause();
         else engineRef.current?.pause();
       },
       next: () => next(),
@@ -986,42 +1243,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast('Start the Lumi backend first.', 'error');
       return;
     }
-    if (!health.youtubeMusic.libraryAccount) {
-      toast(health.youtubeMusic.libraryHint || 'Set YT_MUSIC_COOKIE on the backend to import your YouTube Music library.', 'info');
-      return;
-    }
     setSyncing(true);
     try {
-      setSyncStep('Reading your YouTube Music library…');
-      const res = await api.ytLibrary();
-      const items = res.items.filter((item) => item.kind === 'playlist').slice(0, 12);
-      if (!items.length) {
-        toast('Your YouTube Music library has no playlists to import.', 'info');
+      if (health.youtubeMusic.libraryAccount) {
+        setSyncStep('Reading your YouTube Music library…');
+        const res = await api.ytLibrary();
+        const items = res.items.filter((item) => item.kind === 'playlist').slice(0, 12);
+        if (!items.length) {
+          toast('Your YouTube Music library has no playlists to import.', 'info');
+          return;
+        }
+        let imported = 0;
+        let trackCount = 0;
+        for (const item of items) {
+          setSyncStep(`Importing “${item.title}”…`);
+          try {
+            const pl = await api.ytPlaylist(item.id);
+            const tracks = pl.playlist.tracks.map(ytTrack);
+            mergeIntoLibrary(tracks, [{
+              key: `ytmusic:playlist:${pl.playlist.id}`,
+              id: pl.playlist.id,
+              source: 'ytmusic',
+              title: pl.playlist.title,
+              subtitle: pl.playlist.subtitle || 'YouTube Music playlist',
+              art: pl.playlist.art || tracks[0]?.art || item.art || '',
+              trackKeys: tracks.map((t) => t.key),
+            }]);
+            imported += 1;
+            trackCount += tracks.length;
+          } catch {
+            /* skip playlists that are private or unavailable */
+          }
+        }
+        toast(`YouTube Music library synced: ${imported} playlists, ${trackCount} tracks.`, 'success');
         return;
       }
-      let imported = 0;
+      // Guest path: no Google or YouTube login. Refresh the playlists already saved in this library.
+      const saved = libraryRef.current.playlists.filter((p) => p.source === 'ytmusic');
+      if (!saved.length) {
+        toast('No saved YouTube Music playlists yet. Import a playlist link or name (for example “Viva La Vida”) to keep it in your library. No Google login needed.', 'info');
+        return;
+      }
+      let refreshed = 0;
       let trackCount = 0;
-      for (const item of items) {
-        setSyncStep(`Importing “${item.title}”…`);
+      for (const playlist of saved) {
+        setSyncStep(`Refreshing “${playlist.title}”…`);
         try {
-          const pl = await api.ytPlaylist(item.id);
+          const pl = await api.ytPlaylist(playlist.id);
           const tracks = pl.playlist.tracks.map(ytTrack);
           mergeIntoLibrary(tracks, [{
             key: `ytmusic:playlist:${pl.playlist.id}`,
             id: pl.playlist.id,
             source: 'ytmusic',
-            title: pl.playlist.title,
-            subtitle: pl.playlist.subtitle || 'YouTube Music playlist',
-            art: pl.playlist.art || tracks[0]?.art || item.art || '',
+            title: pl.playlist.title || playlist.title,
+            subtitle: pl.playlist.subtitle || playlist.subtitle || 'YouTube Music playlist',
+            art: pl.playlist.art || tracks[0]?.art || playlist.art || '',
             trackKeys: tracks.map((t) => t.key),
           }]);
-          imported += 1;
+          refreshed += 1;
           trackCount += tracks.length;
         } catch {
-          /* skip playlists that are private or unavailable */
+          /* keep the saved copy when a playlist is unavailable right now */
         }
       }
-      toast(`YouTube Music library synced: ${imported} playlists, ${trackCount} tracks.`, 'success');
+      if (refreshed) {
+        toast(`YouTube Music playlists refreshed: ${refreshed} playlists, ${trackCount} tracks. Saved without Google login.`, 'success');
+      } else {
+        toast('Your saved YouTube Music playlists stay in your library. None could be refreshed right now.', 'info');
+      }
     } catch (error) {
       toast(errorInfo(error, 'YT_LIBRARY_FAILED', 'YouTube Music library sync failed.').message, 'error');
     } finally {
@@ -1338,6 +1627,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isPlaying,
     buffering,
     playError,
+    playbackStatus,
+    dismissError,
     repeat,
     shuffle,
     volume,
@@ -1373,7 +1664,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     settings, health, backendError, user, spotifyProfile, spotifyClientId, connections, onboardingOpen, signInGoogle,
     signOutGoogle, connectSpotify, disconnectSpotify, refreshBackend, syncYoutubeLibrary, syncSpotify, syncing, syncStep,
     homeShelves, homeStatus, homeError, refreshHome, library, importYtPlaylist, removePlaylist, toggleLike, addTracks,
-    queue, queueIndex, currentTrack, isPlaying, buffering, playError, repeat, shuffle, volume, muted, playTracks,
+    queue, queueIndex, currentTrack, isPlaying, buffering, playError, playbackStatus, dismissError, repeat, shuffle, volume, muted, playTracks,
     playPlaylist, playQueueKeys, playAt, togglePlay, next, previous, seek, retire, setRepeat, toggleShuffle, setVolume,
     toggleMute, addToQueue, removeFromQueue, clearQueue, getPosition, getDuration, refreshQueueOrder, cacheInfo, cacheKeys,
     downloadTrack, removeDownload, clearAllCache, toasts, toast,

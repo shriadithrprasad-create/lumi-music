@@ -1,36 +1,18 @@
-// Ambient lighting palette derived from album art.
-// Every hue is clamped into the warm ember band (red-orange -> amber), so the
-// background can never drift into pink, magenta or muddy green.
+// Artwork tint extraction.
+// The app background is a clean monochrome base. Only the player surfaces
+// (dock and Now Playing glow) take a subtle tint from the active artwork tone.
 
-export interface AmbientPalette {
-  a: string;
-  b: string;
-  c: string;
-  accent: string;
+export interface TrackTint {
+  /** Hue in degrees, 0..360. */
+  h: number;
+  /** Saturation in percent, capped so the tint stays calm. */
+  s: number;
 }
 
-export const FALLBACK_PALETTE: AmbientPalette = {
-  a: 'hsl(18 92% 54%)',
-  b: 'hsl(32 94% 58%)',
-  c: 'hsl(9 82% 40%)',
-  accent: '#FF5A1F',
-};
+export const NEUTRAL_TINT: TrackTint = { h: 220, s: 0 };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-function warmPalette(h: number, s: number, l: number): AmbientPalette {
-  // 15..40 = red-orange..amber. The source hue only picks a point in this band.
-  const hue = 15 + ((Math.round(h) * 7) % 26);
-  const sat = clamp(Math.round(55 + s * 0.35), 55, 90);
-  const light = clamp(Math.round(l), 40, 60);
-  return {
-    a: `hsl(${hue} ${sat}% ${light}%)`,
-    b: `hsl(${Math.min(42, hue + 12)} ${Math.min(92, sat + 4)}% ${clamp(light + 6, 46, 64)}%)`,
-    c: `hsl(${Math.max(6, hue - 8)} ${clamp(sat - 8, 48, 86)}% ${clamp(light - 12, 28, 44)}%)`,
-    accent: `hsl(${hue} 92% 58%)`,
-  };
 }
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
@@ -72,10 +54,10 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-const cache = new Map<string, AmbientPalette>();
+const cache = new Map<string, TrackTint>();
 
-export async function paletteFromArt(url?: string): Promise<AmbientPalette> {
-  if (!url) return FALLBACK_PALETTE;
+export async function tintFromArt(url?: string): Promise<TrackTint> {
+  if (!url) return NEUTRAL_TINT;
   const hit = cache.get(url);
   if (hit) return hit;
   try {
@@ -85,7 +67,7 @@ export async function paletteFromArt(url?: string): Promise<AmbientPalette> {
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return FALLBACK_PALETTE;
+    if (!ctx) return NEUTRAL_TINT;
     ctx.drawImage(img, 0, 0, size, size);
     const data = ctx.getImageData(0, 0, size, size).data;
     let r = 0;
@@ -95,19 +77,24 @@ export async function paletteFromArt(url?: string): Promise<AmbientPalette> {
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < 200) continue;
       const [, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
-      const w = 0.15 + (s / 100) * (1 - Math.abs(l - 52) / 60);
+      // Vivid, mid-light pixels drive the tint; near-black and near-white pixels count little.
+      const w = 0.1 + (s / 100) * (1 - Math.abs(l - 52) / 60);
       r += data[i] * w;
       g += data[i + 1] * w;
       b += data[i + 2] * w;
       weight += w;
     }
-    if (weight === 0) return FALLBACK_PALETTE;
-    const [h, s, l] = rgbToHsl(r / weight, g / weight, b / weight);
-    const palette = warmPalette(h, s, l);
-    cache.set(url, palette);
-    return palette;
+    if (weight === 0) return NEUTRAL_TINT;
+    const [h, s] = rgbToHsl(r / weight, g / weight, b / weight);
+    let hue = Math.round(h);
+    // Keep the glass free of pink/magenta: shift that hue band to a cool blue.
+    if (hue >= 285 && hue <= 345) hue = 215;
+    const tint: TrackTint = s < 6 ? NEUTRAL_TINT : { h: hue, s: Math.round(clamp(s * 0.6, 20, 58)) };
+    cache.set(url, tint);
+    return tint;
   } catch {
-    // Remote art without CORS headers cannot be sampled: keep the warm default.
-    return FALLBACK_PALETTE;
+    // Remote art without CORS headers cannot be sampled: stay neutral.
+    cache.set(url, NEUTRAL_TINT);
+    return NEUTRAL_TINT;
   }
 }

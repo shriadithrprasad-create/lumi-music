@@ -18,14 +18,21 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useSettings } from '../lib/settings';
 import { useApp } from '../lib/store';
-import type { Page } from '../lib/types';
+import { cleanTitle, type Page } from '../lib/types';
 import { Equalizer, LogoMark, SourceIcon } from './Brand';
 import WaveProgress from './WaveProgress';
 
-const spring = { type: 'spring' as const, stiffness: 480, damping: 30, mass: 0.7 };
+const spring = { type: 'spring' as const, stiffness: 300, damping: 32, mass: 0.9 };
+
+function compactError(code: string, message: string): string {
+  if (code === 'YT_BOT_CHECK') return 'YouTube bot check blocked this stream. Connect Spotify in Settings for a fallback.';
+  if (code === 'GOOGLE_NOT_CONFIGURED') return 'Google sign-in is not configured on the backend.';
+  return message;
+}
 
 function TrackArt({ art, alt, className }: { art: string; alt: string; className?: string }) {
   if (!art) {
@@ -55,7 +62,8 @@ export function PlayerDock({
   const cached = app.cacheKeys.has(track.key);
   const VolumeIcon = app.muted || app.volume <= 0.001 ? VolumeX : app.volume < 0.5 ? Volume1 : Volume2;
   const repeatTitle = app.repeat === 'one' ? 'Repeat one song' : app.repeat === 'all' ? 'Repeat queue' : 'Repeat off';
-  const streamNote = track.source === 'spotify' ? 'Spotify Connect' : 'YouTube Music stream';
+  const streamNote =
+    app.playbackStatus?.detail || (track.source === 'spotify' ? 'Spotify Connect' : 'YouTube Music stream');
 
   return (
     <section className={`dock glass-strong ${app.isPlaying ? 'is-playing' : ''} ${app.playError ? 'has-error' : ''}`} aria-label="Player">
@@ -97,7 +105,7 @@ export function PlayerDock({
 
         <div className="dock-meta">
           <span className="dock-title" title={track.title}>
-            {track.title}
+            {cleanTitle(track.title, track.artist)}
           </span>
           <span className="dock-artist" title={track.artist}>
             <SourceIcon source={track.source} size={11} />
@@ -191,16 +199,38 @@ export function PlayerDock({
             animate={!settings.reduceMotion}
           />
         </div>
-        {app.playError && (
-          <p className="dock-error" role="alert" title={app.playError.message}>
-            {app.playError.message}
-          </p>
-        )}
       </div>
+
+      {app.playError && (
+        <div className="dock-error" role="alert">
+          <span className="dock-error-text" title={app.playError.message}>
+            {compactError(app.playError.code, app.playError.message)}
+          </span>
+          <button className="dock-error-x" onClick={app.dismissError} aria-label="Dismiss playback message" title="Dismiss">
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      {app.playbackStatus && !app.playError && (
+        <div className={`dock-error dock-status dock-status--${app.playbackStatus.kind}`} role="status">
+          <span className="dock-error-text" title={app.playbackStatus.detail}>
+            {app.playbackStatus.pill}
+          </span>
+          {app.playbackStatus.externalUrl && (
+            <a className="dock-status-link" href={app.playbackStatus.externalUrl} target="_blank" rel="noreferrer">
+              Open
+            </a>
+          )}
+          <button className="dock-error-x" onClick={app.dismissError} aria-label="Dismiss playback status" title="Dismiss">
+            <X size={12} />
+          </button>
+        </div>
+      )}
 
       <div className="dock-side">
         <span className="dock-quality" title={`${streamNote} · stream quality follows Settings → Audio quality`}>
-          {track.source === 'spotify' ? 'Spotify' : settings.dataSaver ? 'Saver' : 'Stream'}
+          {app.playbackStatus ? 'Fallback' : track.source === 'spotify' ? 'Spotify' : settings.dataSaver ? 'Saver' : 'Stream'}
         </span>
         {track.source === 'ytmusic' && (
           <button

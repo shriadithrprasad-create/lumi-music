@@ -1,7 +1,8 @@
 name: Build installers
 
 # Push a tag like v1.0.0 (or run this workflow manually) to build:
-#   Windows  -> .msi installer + .exe (NSIS) installer   (Tauri v2)
+#   Windows  -> .exe installer (NSIS), .exe portable app, .msi installer   (Tauri v2)
+#   macOS    -> .dmg disk image + .app bundle (.zip)   (Tauri v2, macOS does not use .exe)
 #   Android  -> debug .apk (installable) + release .aab   (Capacitor)
 #   iOS      -> unsigned .ipa for sideloading             (Capacitor + Xcode)
 # On a tag push, all files are attached to the GitHub Release automatically.
@@ -58,11 +59,60 @@ jobs:
           mkdir -p out
           find src-tauri/target -path '*release/bundle/msi/*.msi' -exec cp {} out/ \;
           find src-tauri/target -path '*release/bundle/nsis/*.exe' -exec cp {} out/ \;
+          find src-tauri/target/release -maxdepth 1 -name '*.exe' -exec cp {} out/LumiMusic-portable.exe \;
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
           name: lumi-windows
+          if-no-files-found: error
+          path: out/*
+
+  macos:
+    name: macOS DMG + APP (Tauri)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Generate app icons
+        run: npm run tauri:icon
+
+      - name: Build macOS app and DMG
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_SPOTIFY_CLIENT_ID: ${{ vars.VITE_SPOTIFY_CLIENT_ID }}
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        with:
+          args: --bundles dmg,app
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          find src-tauri/target -path '*release/bundle/dmg/*.dmg' -exec cp {} out/ \;
+          APP_PATH=$(find src-tauri/target -path '*release/bundle/macos/*.app' -maxdepth 6 | head -1)
+          if [ -n "$APP_PATH" ]; then
+            ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" out/LumiMusic-macos-app.zip
+          fi
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumi-macos
           if-no-files-found: error
           path: out/*
 
@@ -191,7 +241,7 @@ jobs:
   release:
     name: Attach artifacts to GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, android, ios]
+    needs: [windows, macos, android, ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -207,6 +257,8 @@ jobs:
           files: |
             artifacts/*.msi
             artifacts/*.exe
+            artifacts/*.dmg
+            artifacts/*.zip
             artifacts/*.apk
             artifacts/*.aab
             artifacts/*.ipa

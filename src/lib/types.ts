@@ -93,6 +93,56 @@ export function ytTrack(raw: RawTrack): Track {
   };
 }
 
+const TITLE_BRACKET_NOISE =
+  /[\s\-–—|,:]*[\(\[\{][^\)\]\}]*\b(lyrics?|official|music video|video|audio|visuali[sz]er|m\/?v|hd|4k|cover|remaster(?:ed)?)\b[^\)\]\}]*[\)\]\}]/gi;
+const TITLE_PIPE_NOISE = /\b(feat\.?|ft\.?|featuring|official|video|audio|lyrics?|visuali[sz]er|cover|prod\.?)\b/i;
+const TITLE_TAIL_NOISE = /\b(feat\.?|ft\.?|featuring|official|video|audio|lyrics?|visuali[sz]er|cover|prod\.?|topic)\b/i;
+
+function plain(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Core song title for player headers. Removes video/credit clutter such as
+ * "| feat. ...", "(Lyric Video)", "(Official Music Video)", "cover" tags and a
+ * repeated artist after " - ". Full metadata stays available in tooltips/info.
+ */
+export function cleanTitle(title: string, artist?: string): string {
+  const original = title.trim();
+  if (!original) return title;
+  let out = original.replace(TITLE_BRACKET_NOISE, ' ');
+
+  if (out.includes('|')) {
+    const parts = out
+      .split('|')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    out = parts.filter((part, index) => index === 0 || !TITLE_PIPE_NOISE.test(part)).join(' ');
+  }
+
+  if (out.includes(' - ')) {
+    const parts = out.split(' - ');
+    const artistKey = artist ? plain(artist) : '';
+    while (parts.length > 1) {
+      const last = parts[parts.length - 1].trim();
+      const lastKey = plain(last);
+      const repeatsArtist =
+        Boolean(artistKey) &&
+        Boolean(lastKey) &&
+        (lastKey === artistKey || artistKey.startsWith(`${lastKey} `) || lastKey.startsWith(`${artistKey} `));
+      if (repeatsArtist || !lastKey || TITLE_TAIL_NOISE.test(last)) parts.pop();
+      else break;
+    }
+    out = parts.join(' - ');
+  }
+
+  out = out.replace(/\s+/g, ' ').replace(/^[\s\-–—|,:]+|[\s\-–—|,:]+$/g, '').trim();
+  return out || original;
+}
+
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.floor(seconds);

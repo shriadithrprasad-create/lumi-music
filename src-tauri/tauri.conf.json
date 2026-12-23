@@ -31,7 +31,7 @@
     "targets": "all",
     "category": "Music",
     "shortDescription": "Liquid-glass music player for YouTube Music and Spotify",
-    "longDescription": "Lumi Music streams music from YouTube Music and Spotify with a warm ember glass interface, wave progress bar and real offline cache.",
+    "longDescription": "Lumi Music streams music from YouTube Music and Spotify with a liquid-glass interface, wave progress bar and real offline cache.",
     "copyright": "Copyright (c) 2026 Lumi Music",
     "icon": [
       "icons/32x32.png",
